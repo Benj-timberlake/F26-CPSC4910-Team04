@@ -72,5 +72,24 @@ public sealed class SponsorReportPageTests : TestContext
         Assert.Equal("sponsor-report.html", Prop<string>(module.Invocations.Last().Arguments.Single()!, "filename"));
     }
 
+    [Fact]
+    public void SummaryButtonShowsOneRowPerDriver()
+    {
+        var module = JSInterop.SetupModule("./js/reports.js");
+        module.SetupVoid("pdf", _ => true).SetVoidResult();
+        var page = Render();
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll("tbody tr").Count));
+        page.Find("button.view-toggle").Click();
+        Assert.Contains("Net change", page.Find("table").TextContent);
+        Assert.Contains("-20", page.FindAll("tbody tr").First().TextContent);
+        Assert.Equal("Show details", page.Find("button.view-toggle").TextContent);
+        page.Find("button.pdf").Click();
+        page.WaitForAssertion(() => Assert.Single(module.Invocations));
+        var section = Assert.Single(Prop<PdfSection[]>(module.Invocations.First().Arguments.Single()!, "sections"));
+        Assert.Equal(["Bob Baker (bob)", "130", "1", "-20"], section.Rows[0]);
+        page.Find("button.view-toggle").Click();
+        Assert.Contains("Safety review", page.Find("table").TextContent);
+    }
+
     private static T Prop<T>(object o, string name) => (T)o.GetType().GetProperty(name)!.GetValue(o)!;
 }

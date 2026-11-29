@@ -41,7 +41,36 @@
         <p>
             <button type="button" class="tr-btn pdf" disabled="@busy" @onclick="() => Download(false)">Download PDF</button>
             <button type="button" class="tr-btn html" disabled="@busy" @onclick="() => Download(true)">Download HTML</button>
+            <button type="button" class="tr-btn view-toggle" @onclick="() => summaryView = !summaryView">@(summaryView ? "Show details" : "Show summary")</button>
         </p>
+        @if (summaryView)
+        {
+            <div class="tr-table-wrap">
+                <table class="tr-table" aria-label="Driver point summary">
+                    <thead>
+                        <tr>
+                            @foreach (var c in SummaryColumns)
+                            {
+                                <th scope="col">@c</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in SummaryRows())
+                        {
+                            <tr>
+                                @foreach (var v in row)
+                                {
+                                    <td>@v</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else
+        {
         <div class="tr-table-wrap">
             <table class="tr-table" aria-label="Driver point tracking report">
                 <thead>
@@ -80,6 +109,7 @@
                 </tbody>
             </table>
         </div>
+        }
     }
 </div>
 
@@ -136,6 +166,13 @@
     private static readonly string[] Columns =
         ["Driver name", "Total points (current)", "Point change", "Date of point change (UTC)", "Sponsor making change", "Reason for point change"];
 
+    private bool summaryView;
+
+    private static readonly string[] SummaryColumns = ["Driver name", "Total points (current)", "Point changes", "Net change"];
+
+    private IEnumerable<string[]> SummaryRows() => rows.Select(d => new[] { $"{d.DriverName} ({d.Username})",
+        d.TotalPoints.ToString("N0"), d.Changes.Count.ToString("N0"), d.Changes.Sum(c => (long)c.Points).ToString("+#,0;-#,0;0") });
+
     private IEnumerable<string[]> Rows() => rows.SelectMany(d => d.Changes.Count == 0
         ? [[$"{d.DriverName} ({d.Username})", d.TotalPoints.ToString("N0"), "", "", "", "No point changes in this date range."]]
         : d.Changes.Select(c => new[] { $"{d.DriverName} ({d.Username})", d.TotalPoints.ToString("N0"),
@@ -154,8 +191,10 @@
                 ({ } f, { } t) => $"{f:yyyy-MM-dd} to {t:yyyy-MM-dd}"
             };
             var who = driverId == 0 ? "All drivers" : rows.FirstOrDefault()?.DriverName ?? "";
-            var section = new PdfSection("Driver point tracking", Columns, Rows().ToArray());
-            var subtitle = $"{who}, {range}, {PdfReport.Generated()}";
+            var section = summaryView
+                ? new PdfSection("Driver point summary", SummaryColumns, SummaryRows().ToArray())
+                : new PdfSection("Driver point tracking", Columns, Rows().ToArray());
+            var subtitle = $"{who}, {range}, {(summaryView ? "summary" : "detailed")}, {PdfReport.Generated()}";
             if (html)
                 await PdfReport.SaveHtml(Js, "Sponsor report", subtitle, [section], "sponsor-report.html");
             else
