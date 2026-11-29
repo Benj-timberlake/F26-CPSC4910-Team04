@@ -196,10 +196,34 @@ public static class MassAccountCreationEndpoints
         var normalizedEmails = emails.Select(email => email.ToLowerInvariant()).ToArray();
         var existingAccounts = await db.Users.AsNoTracking()
             .Where(user => normalizedUsernames.Contains(user.Username.ToLower()) || normalizedEmails.Contains(user.Email.ToLower()))
-            .Select(user => new { user.Username, user.Email })
+            .Select(user => new { user.Id, user.Username, user.Email, user.UserType, user.Status })
             .ToListAsync();
+        // removing someone only drops their membership, so the same person in a file joins again
+        var rejoining = new Dictionary<int, int>();
         foreach (var row in rows)
         {
+            var same = existingAccounts.FirstOrDefault(user =>
+                string.Equals(user.Username, row.Username, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(user.Email, row.Email, StringComparison.OrdinalIgnoreCase));
+            if (same is not null && same.UserType == row.UserType && same.Status == User.Active)
+            {
+                var targetId = sponsorCompanyId ?? existingOrganizationNames
+                    .FirstOrDefault(company => string.Equals(company.Name, row.Organization, StringComparison.OrdinalIgnoreCase))?.Id;
+                var memberships = await db.AccountsCompanies.AsNoTracking()
+                    .Where(membership => membership.AccountId == same.Id).Select(membership => membership.CompanyId).ToListAsync();
+                if (targetId is int target && memberships.Contains(target))
+                    errors.Add($"Line {row.Line}: {row.Email} is already in this organization.");
+                else if (row.UserType == AuthEndpoints.Sponsor && memberships.Count > 0)
+                    errors.Add($"Line {row.Line}: {row.Email} is already a sponsor with another organization.");
+                else
+                    rejoining[row.Line] = same.Id;
+                continue;
+            }
+            if (same is not null)
+            {
+                errors.Add($"Line {row.Line}: {row.Email} already has an account that can't be added back here.");
+                continue;
+            }
             if (existingAccounts.Any(user => string.Equals(user.Username, row.Username, StringComparison.OrdinalIgnoreCase)))
                 errors.Add($"Line {row.Line}: The username {row.Username} is already taken.");
             if (existingAccounts.Any(user => string.Equals(user.Email, row.Email, StringComparison.OrdinalIgnoreCase)))
@@ -222,7 +246,7 @@ public static class MassAccountCreationEndpoints
         foreach (var company in organizations)
             companyIds.Add(company.Name, company.Id);
 
-        var created = rows.Select(row =>
+        var created = rows.Where(row => !rejoining.ContainsKey(row.Line)).Select(row =>
         {
             var user = new User
             {
@@ -252,8 +276,18 @@ public static class MassAccountCreationEndpoints
         }).ToList();
 
         db.Users.AddRange(created.Select(account => account.User));
+        var rejoinIds = rejoining.Values.ToList();
+        var rejoinUsers = await db.Users.Include(user => user.AccountsCompanies)
+            .Where(user => rejoinIds.Contains(user.Id)).ToDictionaryAsync(user => user.Id);
+        var rejoined = rows.Where(row => rejoining.ContainsKey(row.Line)).Select(row =>
+        {
+            var user = rejoinUsers[rejoining[row.Line]];
+            var companyId = sponsorCompanyId ?? companyIds[row.Organization];
+            user.AccountsCompanies.Add(new AccountsCompany { CompanyId = companyId, CurrentCompanyViewed = user.AccountsCompanies.Count == 0 });
+            return (User: user, Password: "", Row: row, HistoryCompanyId: (int?)companyId);
+        }).ToList();
         await db.SaveChangesAsync();
-        foreach (var account in created.Where(account => account.Row.UserType == AuthEndpoints.Driver &&
+        foreach (var account in created.Concat(rejoined).Where(account => account.Row.UserType == AuthEndpoints.Driver &&
             account.Row.Points is > 0 && account.HistoryCompanyId is not null))
         {
             var history = new PointsHistory
@@ -279,6 +313,9 @@ public static class MassAccountCreationEndpoints
         {
             await notifications.MassAccountCreated(account.User, account.Password);
             await notifications.AccountCreated(account.User);
+        }
+        foreach (var account in created.Concat(rejoined))
+        {
             if (account.Row.UserType == AuthEndpoints.Driver && account.Row.Points is > 0 && account.HistoryCompanyId is int companyId)
                 await notifications.PointsChanged(account.User, account.Row.Points.Value,
                     $"Reason: {account.Row.Reason.Trim().TrimEnd('.')}.", companyId, actor.Username);
@@ -289,6 +326,11 @@ public static class MassAccountCreationEndpoints
             : organizations.Count > 0
                 ? $"Added {organizations.Count} organization{(organizations.Count == 1 ? "" : "s")}."
                 : $"Added {created.Count} account{(created.Count == 1 ? "" : "s")}.";
+        var back = $"{rejoined.Count} existing account{(rejoined.Count == 1 ? "" : "s")}";
+        if (rejoined.Count > 0)
+            message = created.Count == 0 && organizations.Count == 0
+                ? $"Added back {back}."
+                : $"{message.TrimEnd('.')}, and added back {back}.";
         return Results.Ok(new { message });
     }
 
