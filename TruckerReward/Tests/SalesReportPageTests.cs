@@ -125,7 +125,7 @@ public sealed class SalesReportPageTests : TestContext
         page.Find("form").Submit();
         page.WaitForAssertion(() => Assert.Contains("Cal Cole (cal)", page.Find("tbody").TextContent));
         Assert.Contains("Acme", page.Find("tbody").TextContent);
-        Assert.Contains("Cal Cole at Acme", page.Markup);
+        Assert.Contains("Cal Cole (cal) at Acme", page.Markup);
     }
 
     [Fact]
@@ -140,6 +140,24 @@ public sealed class SalesReportPageTests : TestContext
         var arg = module.Invocations.Single().Arguments.Single()!;
         Assert.Equal("sales-report.html", Prop<string>(arg, "filename"));
         Assert.Equal(["Sponsor", "Orders", "Items", "Points", "Dollars"], Assert.Single(Prop<PdfSection[]>(arg, "sections")).Columns);
+    }
+
+    [Fact]
+    public void InvoiceShowsFeesPerSponsorAndDriver()
+    {
+        backend.Routes["GET /users/9/reports/invoice"] = (HttpStatusCode.OK,
+            """[{"companyId":1,"name":"Acme","sales":35,"fee":0.35,"drivers":[{"driverId":7,"name":"Amy Ames","username":"amy","orders":2,"sales":35,"fee":0.35}]},{"companyId":2,"name":"Beta","sales":7,"fee":0.07,"drivers":[{"driverId":8,"name":"Bob Bell","username":"bob","orders":1,"sales":7,"fee":0.07}]}]""");
+        var page = Render();
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll("tbody tr").Count));
+        page.Find("#sales-by").Change("invoice");
+        page.Find("#sales-view").Change("detailed");
+        page.Find("form").Submit();
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll(".sales-detail").Count));
+        Assert.Contains("Fee due (1%)", page.Find("thead").TextContent);
+        Assert.Contains("$0.42", page.Find("tfoot").TextContent);
+        var acme = page.Find(".sales-detail").TextContent;
+        Assert.Contains("Amy Ames (amy)", acme);
+        Assert.Contains("$0.35", acme);
     }
 
     private static T Prop<T>(object o, string name) => (T)o.GetType().GetProperty(name)!.GetValue(o)!;

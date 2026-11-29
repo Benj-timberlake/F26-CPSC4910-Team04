@@ -63,6 +63,7 @@
                 <select id="sales-by" @bind="by">
                     <option value="sponsor">Sponsor</option>
                     <option value="driver">Driver</option>
+                    <option value="invoice">Invoice</option>
                 </select>
             </label>
             <label class="filter-field"><span>From</span><input id="sales-from" type="date" @bind="from" /></label>
@@ -82,42 +83,42 @@
     {
         <p class="tr-alert-error" role="alert">@error</p>
     }
-    else if (busy && rows.Count == 0)
+    else if (busy && summary is null)
     {
         <p role="status">Loading report...</p>
     }
-    else if (rows.Count > 0)
+    else if (summary is not null)
     {
         <p class="tr-muted">@shown
             <button type="button" class="tr-btn pdf" disabled="@busy" @onclick="() => Download(false)">Download PDF</button>
             <button type="button" class="tr-btn html" disabled="@busy" @onclick="() => Download(true)">Download HTML</button></p>
         <div class="tr-table-wrap">
-            <table class="tr-table" aria-label="@(shownByDriver ? "Sales by driver" : "Sales by sponsor")">
+            <table class="tr-table" aria-label="@title">
                 <thead>
                     <tr>
-                        @foreach (var c in SummaryColumns)
+                        @foreach (var c in summary.Columns)
                         {
                             <th scope="col">@c</th>
                         }
                     </tr>
                 </thead>
                 <tbody>
-                    @foreach (var g in rows)
+                    @foreach (var row in summary.Rows)
                     {
                         <tr>
-                            @foreach (var v in SummaryRow(g))
+                            @foreach (var v in row)
                             {
                                 <td>@v</td>
                             }
                         </tr>
                     }
                 </tbody>
-                @if (rows.Count > 1)
+                @if (total is not null)
                 {
                     <tfoot>
                         <tr>
                             <th scope="row">Total</th>
-                            @foreach (var v in TotalRow().Skip(1))
+                            @foreach (var v in total.Skip(1))
                             {
                                 <td>@v</td>
                             }
@@ -127,44 +128,41 @@
             </table>
         </div>
 
-        @if (shownDetailed)
+        @foreach (var section in details)
         {
-            @foreach (var g in rows)
-            {
-                <section class="sales-detail">
-                    <h2>@Heading(g)</h2>
-                    @if (g.Sales.Count == 0)
-                    {
-                        <p class="tr-muted">No sales in this date range.</p>
-                    }
-                    else
-                    {
-                        <div class="tr-table-wrap">
-                            <table class="tr-table" aria-label="@($"{Heading(g)} sales")">
-                                <thead>
+            <section class="sales-detail">
+                <h2>@section.Heading</h2>
+                @if (section.Rows.Length == 0)
+                {
+                    <p class="tr-muted">@(shownBy == "invoice" ? "No fees in this date range." : "No sales in this date range.")</p>
+                }
+                else
+                {
+                    <div class="tr-table-wrap">
+                        <table class="tr-table" aria-label="@($"{section.Heading} {(shownBy == "invoice" ? "fees" : "sales")}")">
+                            <thead>
+                                <tr>
+                                    @foreach (var c in section.Columns)
+                                    {
+                                        <th scope="col">@c</th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in section.Rows)
+                                {
                                     <tr>
-                                        @foreach (var c in DetailColumns)
+                                        @foreach (var v in row)
                                         {
-                                            <th scope="col">@c</th>
+                                            <td>@v</td>
                                         }
                                     </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var sale in g.Sales)
-                                    {
-                                        <tr>
-                                            @foreach (var v in DetailRow(sale))
-                                            {
-                                                <td>@v</td>
-                                            }
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-                    }
-                </section>
-            }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
         }
     }
 </div>
@@ -242,10 +240,15 @@
     private DateOnly? to;
     private string view = "summary";
     private bool detailed => view == "detailed";
-    private bool shownDetailed;
-    private bool shownByDriver;
+    private string shownBy = "sponsor";
     private string shown = "";
-    private List<Group> rows = [];
+    private string title = "";
+    private PdfSection? summary;
+    private string[]? total;
+    private List<PdfSection> details = [];
+
+    // matches FeeRate in the backend's salesreport.cs
+    private const string FeePercent = "1%";
 
     protected override async Task OnInitializedAsync()
     {
@@ -294,7 +297,7 @@
             error = "The start date must be on or before the end date.";
             return;
         }
-        var query = new List<string> { "detailed=" + (detailed ? "true" : "false") };
+        var query = new List<string>();
         string path;
         if (byDriver)
         {
@@ -309,6 +312,7 @@
                 return;
             }
             path = "reports/sales/drivers";
+            query.Add("detailed=" + (detailed ? "true" : "false"));
             query.Add("companyId=" + driverCompany);
             if (!allDrivers) query.AddRange(pickedDrivers.Order().Select(d => "driverIds=" + d));
         }
@@ -319,25 +323,65 @@
                 error = "Pick at least one sponsor, or choose all sponsors.";
                 return;
             }
-            path = "reports/sales";
+            path = by == "invoice" ? "reports/invoice" : "reports/sales";
+            if (by != "invoice") query.Add("detailed=" + (detailed ? "true" : "false"));
             if (!allSponsors) query.AddRange(picked.Order().Select(c => "companyIds=" + c));
         }
         if (from is not null) query.Add("from=" + from.Value.ToString("yyyy-MM-dd"));
         if (to is not null) query.Add("to=" + to.Value.ToString("yyyy-MM-dd"));
-        await Send(c => c.GetAsync($"users/{id}/{path}?" + string.Join("&", query)), async r =>
+        var mode = by;
+        var wantDetail = detailed;
+        await Send(c => c.GetAsync($"users/{id}/{path}" + (query.Count == 0 ? "" : "?" + string.Join("&", query))), async r =>
         {
-            rows = await r.Content.ReadFromJsonAsync<List<Group>>() ?? [];
-            shownDetailed = detailed;
-            shownByDriver = byDriver;
-            shown = Summary();
-        }, crashed: "Couldn't load the sales report. Please try again.");
+            if (mode == "invoice")
+                Build(await r.Content.ReadFromJsonAsync<List<SponsorInvoice>>() ?? [], wantDetail);
+            else
+                Build(await r.Content.ReadFromJsonAsync<List<Group>>() ?? [], mode == "driver", wantDetail);
+            shownBy = mode;
+            shown = Summary(mode, wantDetail);
+        }, crashed: "Couldn't load the report. Please try again.");
     }
 
-    private string Summary()
+    private void Build(List<Group> rows, bool driverRows, bool wantDetail)
     {
-        var who = shownByDriver
-            ? (allDrivers ? "All drivers" : string.Join(", ", rows.Select(g => g.Name))) + " at " + companies.First(c => c.Id == driverCompany).Name
-            : allSponsors ? "All sponsors" : string.Join(", ", rows.Select(g => g.Name));
+        title = driverRows ? "Sales by driver" : "Sales by sponsor";
+        string Heading(Group g) => driverRows ? $"{g.Name} ({g.Username})" : g.Name;
+        summary = new(title, driverRows
+                ? ["Driver", "Sponsor", "Orders", "Items", "Points", "Dollars"]
+                : ["Sponsor", "Orders", "Items", "Points", "Dollars"],
+            rows.Select(g => driverRows
+                ? new[] { Heading(g), g.Sponsor ?? "", N(g.Orders), N(g.Items), N(g.Points), Usd(g.Dollars) }
+                : [g.Name, N(g.Orders), N(g.Items), N(g.Points), Usd(g.Dollars)]).ToArray());
+        string[] sums = [N(rows.Sum(g => g.Orders)), N(rows.Sum(g => g.Items)), N(rows.Sum(g => g.Points)), Usd(rows.Sum(g => g.Dollars))];
+        total = rows.Count > 1 ? driverRows ? ["Total", "", .. sums] : ["Total", .. sums] : null;
+        details = wantDetail
+            ? rows.Select(g => new PdfSection(Heading(g), ["Date (UTC)", "Sponsor", "Driver", "Products", "Points", "Dollars", "Status"],
+                g.Sales.Select(s => new[] { s.At?.ToString("yyyy-MM-dd HH:mm") ?? "Not recorded", s.Sponsor, $"{s.DriverName} ({s.Username})",
+                    s.Products, N(s.Points), Usd(s.Dollars), s.Status }).ToArray())).ToList()
+            : [];
+    }
+
+    private void Build(List<SponsorInvoice> rows, bool wantDetail)
+    {
+        title = "Invoice";
+        summary = new(title, ["Sponsor", "Drivers billed", "Sales", $"Fee due ({FeePercent})"],
+            rows.Select(s => new[] { s.Name, N(s.Drivers.Count), Usd(s.Sales), Usd(s.Fee) }).ToArray());
+        total = rows.Count > 1
+            ? ["Total", N(rows.Sum(s => s.Drivers.Count)), Usd(rows.Sum(s => s.Sales)), Usd(rows.Sum(s => s.Fee))]
+            : null;
+        details = wantDetail
+            ? rows.Select(s => new PdfSection(s.Name, ["Driver", "Orders", "Sales", $"Fee ({FeePercent})"],
+                s.Drivers.Select(d => new[] { $"{d.Name} ({d.Username})", N(d.Orders), Usd(d.Sales), Usd(d.Fee) })
+                    .Concat(s.Drivers.Count > 0 ? [["Total", N(s.Drivers.Sum(d => d.Orders)), Usd(s.Sales), Usd(s.Fee)]] : Array.Empty<string[]>())
+                    .ToArray())).ToList()
+            : [];
+    }
+
+    private string Summary(string mode, bool wantDetail)
+    {
+        var who = mode == "driver"
+            ? (allDrivers ? "All drivers" : string.Join(", ", summary!.Rows.Select(r => r[0]))) + " at " + companies.First(c => c.Id == driverCompany).Name
+            : allSponsors ? "All sponsors" : string.Join(", ", summary!.Rows.Select(r => r[0]));
         var range = (from, to) switch
         {
             (null, null) => "all time",
@@ -345,31 +389,10 @@
             (null, { } t) => $"through {t:yyyy-MM-dd}",
             ({ } f, { } t) => $"{f:yyyy-MM-dd} to {t:yyyy-MM-dd}"
         };
-        return $"{who}, {range}, {(shownDetailed ? "detailed" : "summary")}.";
+        return $"{who}, {range}, {(wantDetail ? "detailed" : "summary")}.";
     }
 
-    private string[] SummaryColumns => shownByDriver
-        ? ["Driver", "Sponsor", "Orders", "Items", "Points", "Dollars"]
-        : ["Sponsor", "Orders", "Items", "Points", "Dollars"];
-
-    private static readonly string[] DetailColumns = ["Date (UTC)", "Sponsor", "Driver", "Products", "Points", "Dollars", "Status"];
-
-    private string Heading(Group g) => shownByDriver ? $"{g.Name} ({g.Username})" : g.Name;
-
-    private string[] SummaryRow(Group g) => shownByDriver
-        ? [Heading(g), g.Sponsor ?? "", g.Orders.ToString("N0"), g.Items.ToString("N0"), g.Points.ToString("N0"), Usd(g.Dollars)]
-        : [g.Name, g.Orders.ToString("N0"), g.Items.ToString("N0"), g.Points.ToString("N0"), Usd(g.Dollars)];
-
-    private string[] TotalRow()
-    {
-        string[] totals = [rows.Sum(g => g.Orders).ToString("N0"), rows.Sum(g => g.Items).ToString("N0"),
-            rows.Sum(g => g.Points).ToString("N0"), Usd(rows.Sum(g => g.Dollars))];
-        return shownByDriver ? ["Total", "", .. totals] : ["Total", .. totals];
-    }
-
-    private static string[] DetailRow(Sale s) =>
-        [s.At?.ToString("yyyy-MM-dd HH:mm") ?? "Not recorded", s.Sponsor, $"{s.DriverName} ({s.Username})", s.Products,
-            s.Points.ToString("N0"), Usd(s.Dollars), s.Status];
+    private static string N(long n) => n.ToString("N0");
 
     private static string Usd(decimal d) => "$" + d.ToString("N2", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -378,17 +401,13 @@
         busy = true;
         try
         {
-            var sections = new List<PdfSection>
-            {
-                new("Summary", SummaryColumns, rows.Select(SummaryRow).Concat(rows.Count > 1 ? [TotalRow()] : []).ToArray())
-            };
-            if (shownDetailed)
-                sections.AddRange(rows.Select(g => new PdfSection(Heading(g), DetailColumns, g.Sales.Select(DetailRow).ToArray())));
+            var first = summary! with { Heading = "Summary", Rows = total is null ? summary.Rows : [.. summary.Rows, total] };
+            var name = shownBy == "invoice" ? "invoice" : "sales-report";
             var subtitle = $"{shown} {PdfReport.Generated()}";
             if (html)
-                await PdfReport.SaveHtml(Js, "Sales report", subtitle, sections, "sales-report.html");
+                await PdfReport.SaveHtml(Js, title, subtitle, [first, .. details], name + ".html");
             else
-                await PdfReport.Save(Js, "Sales report", subtitle, sections, "sales-report.pdf");
+                await PdfReport.Save(Js, title, subtitle, [first, .. details], name + ".pdf");
         }
         catch (JSException)
         {
@@ -404,4 +423,6 @@
     private sealed record Group(string Name, string? Username, string? Sponsor, int Orders, int Items, long Points, decimal Dollars, List<Sale> Sales);
     private sealed record Sale(int OrderId, DateTime? At, string Sponsor, string DriverName, string Username, string Products,
         int Items, long Points, decimal Dollars, string Status);
+    private sealed record SponsorInvoice(int CompanyId, string Name, decimal Sales, decimal Fee, List<DriverFee> Drivers);
+    private sealed record DriverFee(int DriverId, string Name, string Username, int Orders, decimal Sales, decimal Fee);
 }
