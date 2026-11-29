@@ -1,6 +1,7 @@
 @page "/sponsor-report"
 @attribute [Authorize(Roles = "sponsor")]
 @inherits BackendPage
+@inject IJSRuntime Js
 
 <PageTitle>Sponsor Report</PageTitle>
 
@@ -37,6 +38,10 @@
     }
     else
     {
+        <p>
+            <button type="button" class="tr-btn pdf" disabled="@busy" @onclick="() => Download(false)">Download PDF</button>
+            <button type="button" class="tr-btn html" disabled="@busy" @onclick="() => Download(true)">Download HTML</button>
+        </p>
         <div class="tr-table-wrap">
             <table class="tr-table" aria-label="Driver point tracking report">
                 <thead>
@@ -125,6 +130,44 @@
         finally
         {
             loading = false;
+        }
+    }
+
+    private static readonly string[] Columns =
+        ["Driver name", "Total points (current)", "Point change", "Date of point change (UTC)", "Sponsor making change", "Reason for point change"];
+
+    private IEnumerable<string[]> Rows() => rows.SelectMany(d => d.Changes.Count == 0
+        ? [[$"{d.DriverName} ({d.Username})", d.TotalPoints.ToString("N0"), "", "", "", "No point changes in this date range."]]
+        : d.Changes.Select(c => new[] { $"{d.DriverName} ({d.Username})", d.TotalPoints.ToString("N0"),
+            c.Points.ToString("+#,0;-#,0;0"), c.At?.ToString("yyyy-MM-dd HH:mm") ?? "Not recorded", c.SponsorName ?? "Not recorded", c.Reason }));
+
+    private async Task Download(bool html)
+    {
+        busy = true;
+        try
+        {
+            var range = (from, to) switch
+            {
+                (null, null) => "all time",
+                ({ } f, null) => $"since {f:yyyy-MM-dd}",
+                (null, { } t) => $"through {t:yyyy-MM-dd}",
+                ({ } f, { } t) => $"{f:yyyy-MM-dd} to {t:yyyy-MM-dd}"
+            };
+            var who = driverId == 0 ? "All drivers" : rows.FirstOrDefault()?.DriverName ?? "";
+            var section = new PdfSection("Driver point tracking", Columns, Rows().ToArray());
+            var subtitle = $"{who}, {range}, {PdfReport.Generated()}";
+            if (html)
+                await PdfReport.SaveHtml(Js, "Sponsor report", subtitle, [section], "sponsor-report.html");
+            else
+                await PdfReport.Save(Js, "Sponsor report", subtitle, [section], "sponsor-report.pdf");
+        }
+        catch (JSException)
+        {
+            error = "Couldn't build the download. Try again in a moment.";
+        }
+        finally
+        {
+            busy = false;
         }
     }
 
