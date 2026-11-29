@@ -146,12 +146,14 @@ public static class UserEndpoints
                 .Distinct()
                 .ToArray();
             var applicantIds = applicationData.Select(application => application.ApplicantId).Distinct().ToArray();
-            var applicantsWithOpenOrAcceptedApplication = (await db.Applications.AsNoTracking()
+            // a denied application can come back unless that company already has an open or accepted one
+            var openOrAccepted = (await db.Applications.AsNoTracking()
                 .Where(application => applicantIds.Contains(application.ApplicantId) &&
                     (application.Status == "active" || application.Status == "approved"))
-                .Select(application => application.ApplicantId)
+                .Select(application => new { application.ApplicantId, application.CompanyId })
                 .Distinct()
                 .ToListAsync())
+                .Select(pair => (pair.ApplicantId, pair.CompanyId))
                 .ToHashSet();
             var reviewers = await db.Users.AsNoTracking()
                 .Where(user => reviewerIds.Contains(user.Id))
@@ -176,7 +178,7 @@ public static class UserEndpoints
                     applicationReviewer?.Email,
                     application.ReviewerReasoning,
                     application.Status == "approved" ||
-                        (application.Status == "rejected" && !applicantsWithOpenOrAcceptedApplication.Contains(application.ApplicantId)),
+                        (application.Status == "rejected" && !openOrAccepted.Contains((application.ApplicantId, application.CompanyId))),
                     application.ApplicationTimestamp,
                     application.ResponseTimestamp);
             }).ToList();
@@ -217,6 +219,10 @@ public static class UserEndpoints
                 return Results.Conflict(new { message = "This application is already active." });
             if (decision != "active" && application.Status != "active")
                 return Results.Conflict(new { message = "Only active applications can be accepted or denied." });
+            if (decision == "active" && application.Status == "rejected" && await db.Applications.AnyAsync(item =>
+                item.Id != application.Id && item.ApplicantId == application.ApplicantId &&
+                item.CompanyId == application.CompanyId && (item.Status == "active" || item.Status == "approved")))
+                return Results.Conflict(new { message = "This applicant already has an open or accepted application with this company." });
             if (decision == "approved" && await db.Applications.AnyAsync(item =>
                 item.Id != application.Id && item.ApplicantId == application.ApplicantId &&
                 item.CompanyId == application.CompanyId && item.Status == "approved"))
