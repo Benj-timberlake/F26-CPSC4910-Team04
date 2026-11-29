@@ -1,6 +1,7 @@
 using System.Net;
 using Bunit;
 using FrontEnd.Pages;
+using FrontEnd.Shared;
 using Xunit;
 
 namespace TruckerReward.Tests;
@@ -52,4 +53,24 @@ public sealed class SponsorReportPageTests : TestContext
         page.WaitForAssertion(() => Assert.Contains("start date must be on or before", page.Markup));
         Assert.Equal(requests, backend.Requests.Count);
     }
+
+    [Fact]
+    public void DownloadsTheReportAsPdfAndHtml()
+    {
+        var module = JSInterop.SetupModule("./js/reports.js");
+        module.SetupVoid("pdf", _ => true).SetVoidResult();
+        module.SetupVoid("html", _ => true).SetVoidResult();
+        var page = Render();
+        page.WaitForAssertion(() => Assert.Equal(2, page.FindAll("tbody tr").Count));
+        page.Find("button.pdf").Click();
+        page.Find("button.html").Click();
+        page.WaitForAssertion(() => Assert.Equal(2, module.Invocations.Count));
+        var pdf = module.Invocations.First().Arguments.Single()!;
+        Assert.Equal("sponsor-report.pdf", Prop<string>(pdf, "filename"));
+        var rows = Assert.Single(Prop<PdfSection[]>(pdf, "sections")).Rows;
+        Assert.Equal(["Bob Baker (bob)", "130", "-20", "2026-09-15 23:59", "Sue Smith", "Safety review"], rows[0]);
+        Assert.Equal("sponsor-report.html", Prop<string>(module.Invocations.Last().Arguments.Single()!, "filename"));
+    }
+
+    private static T Prop<T>(object o, string name) => (T)o.GetType().GetProperty(name)!.GetValue(o)!;
 }
