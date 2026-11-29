@@ -7,6 +7,34 @@ public static class SalesReportEndpoints
     {
         app.MapGet("/users/{id:int}/reports/sales", BySponsor);
         app.MapGet("/users/{id:int}/reports/sales/drivers", ByDriver);
+        app.MapGet("/users/{id:int}/reports/invoice", Invoice);
+    }
+
+    // sponsors pay this share of what their drivers spend
+    public const decimal FeeRate = 0.01m;
+
+    private static async Task<IResult> Invoice(int id, int[]? companyIds, DateOnly? from, DateOnly? to, AppDbContext db)
+    {
+        if (await Refuse(id, from, to, db) is { } refused)
+            return refused;
+        var picked = companyIds is { Length: > 0 } ? companyIds.Distinct().ToList() : null;
+        var companies = await db.Companies.AsNoTracking()
+            .Where(c => picked == null || picked.Contains(c.Id))
+            .OrderBy(c => c.Name).ThenBy(c => c.Id)
+            .Select(c => new { c.Id, c.Name }).ToListAsync();
+        if (picked is not null && companies.Count != picked.Count)
+            return Results.NotFound(new { message = "One of those sponsors doesn't exist." });
+
+        var sales = (await Sales(db.PointsHistory.Where(h => picked == null || picked.Contains(h.CompanyId)), from, to))
+            .ToLookup(s => s.CompanyId);
+        return Results.Ok(companies.Select(c =>
+        {
+            var drivers = sales[c.Id].GroupBy(s => s.DriverId)
+                .Select(g => new DriverFee(g.Key, g.First().DriverName, g.First().Username, g.Count(), g.Sum(s => s.Dollars),
+                    Math.Round(g.Sum(s => s.Dollars) * FeeRate, 2, MidpointRounding.AwayFromZero)))
+                .OrderBy(d => d.Name).ThenBy(d => d.DriverId).ToList();
+            return new SponsorInvoice(c.Id, c.Name, drivers.Sum(d => d.Sales), drivers.Sum(d => d.Fee), drivers);
+        }).ToList());
     }
 
     // no companyIds means every sponsor
@@ -99,5 +127,7 @@ public static class SalesReportEndpoints
 public record SponsorSales(int CompanyId, string Name, int Orders, int Items, long Points, decimal Dollars, List<Sale> Sales);
 public record DriverSales(int DriverId, string Name, string Username, string Sponsor, int Orders, int Items, long Points,
     decimal Dollars, List<Sale> Sales);
+public record SponsorInvoice(int CompanyId, string Name, decimal Sales, decimal Fee, List<DriverFee> Drivers);
+public record DriverFee(int DriverId, string Name, string Username, int Orders, decimal Sales, decimal Fee);
 public record Sale(int OrderId, int CompanyId, string Sponsor, int DriverId, DateTime? At, string DriverName, string Username,
     string Products, int Items, long Points, decimal Dollars, string Status);

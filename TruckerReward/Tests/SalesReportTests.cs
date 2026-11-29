@@ -136,6 +136,30 @@ public sealed class SalesReportTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/users/{s.Admin}/reports/sales/drivers?companyId={s.Acme}&from=2026-09-30&to=2026-09-01")).StatusCode);
     }
 
+    [Fact]
+    public async Task InvoiceChargesOnePercentPerDriver()
+    {
+        await using var app = new TestApp();
+        using var client = await app.Start(b => b.Logging.ClearProviders());
+        var s = await Seed(app);
+
+        var all = (await client.GetFromJsonAsync<List<SponsorInvoice>>($"/users/{s.Admin}/reports/invoice"))!;
+        Assert.Equal(["Acme", "Beta", "Zed"], all.Select(i => i.Name));
+        var acme = all[0];
+        Assert.Equal(35m, acme.Sales);
+        Assert.Equal(0.35m, acme.Fee);
+        var amy = Assert.Single(acme.Drivers);
+        Assert.Equal(("amy", 2, 0.35m), (amy.Username, amy.Orders, amy.Fee));
+        Assert.Equal(0.07m, all[1].Fee);
+        Assert.Empty(all[2].Drivers);
+
+        var dated = (await client.GetFromJsonAsync<List<SponsorInvoice>>(
+            $"/users/{s.Admin}/reports/invoice?companyIds={s.Acme}&from=2026-09-16"))!;
+        Assert.Equal(0.10m, Assert.Single(dated).Fee);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/users/{s.Sponsor}/reports/invoice")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/users/{s.Admin}/reports/invoice?companyIds=99999")).StatusCode);
+    }
+
     private static User NewUser(string name, string role, int? companyId) => new()
     {
         Username = name, Email = name + "@example.com", UserType = role,
